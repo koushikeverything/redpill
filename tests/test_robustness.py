@@ -302,7 +302,8 @@ class TestRunDirectoryTruth(Case):
         rep = jload(os.path.join(rd, "report.json"))
         self.assertEqual(rep["kpis"]["rows"], 3)
         rerun = subprocess.run([sys.executable, ENGINE, "--rerun", rd],
-                               capture_output=True, text=True, encoding="utf-8")
+                               capture_output=True, text=True, encoding="utf-8",
+                               errors="replace")
         self.assertIn("MATCH", rerun.stdout)
 
     def test_clean_rerun_clears_quarantine_and_ignores_unused_side_files(self):
@@ -323,7 +324,8 @@ class TestRunDirectoryTruth(Case):
         self.assertNotIn("quarantine.csv", manifest["outputs"])
         self.assertNotIn("policies.json", manifest["outputs"])
         rerun = subprocess.run([sys.executable, ENGINE, "--rerun", rd],
-                               capture_output=True, text=True, encoding="utf-8")
+                               capture_output=True, text=True, encoding="utf-8",
+                               errors="replace")
         self.assertIn("MATCH", rerun.stdout)
 
     def test_saved_answers_survive_a_rerun_that_omits_them(self):
@@ -388,13 +390,15 @@ class TestRunDirectoryTruth(Case):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("policies.json", jload(os.path.join(rd, "run-manifest.json"))["outputs"])
         rerun = subprocess.run([sys.executable, ENGINE, "--rerun", rd],
-                               capture_output=True, text=True, encoding="utf-8")
+                               capture_output=True, text=True, encoding="utf-8",
+                               errors="replace")
         self.assertEqual(rerun.returncode, 0, rerun.stdout + rerun.stderr)
         self.assertIn("MATCH", rerun.stdout)
 
     def test_rerun_of_a_non_run_directory_is_refused_plainly(self):
         r = subprocess.run([sys.executable, ENGINE, "--rerun", self.tmp],
-                           capture_output=True, text=True, encoding="utf-8")
+                           capture_output=True, text=True, encoding="utf-8",
+                               errors="replace")
         self.assertNotEqual(r.returncode, 0)
         self.assertNotIn("Traceback", r.stderr)
 

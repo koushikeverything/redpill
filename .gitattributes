@@ -1,0 +1,12 @@
+# The .skill bundle is compared byte-for-byte with skills/ (tests and CI), so the
+# skill's text files must check out with LF on every OS, Windows included.
+skills/**/*.md   text eol=lf
+skills/**/*.py   text eol=lf
+skills/**/*.html text eol=lf
+# Data files are fixtures: never rewrite their line endings (hashes depend on them).
+*.csv   -text
+*.jsonl -text
+*.skill binary
+*.xlsx  binary
+*.png   binary
+*.mp4   binary

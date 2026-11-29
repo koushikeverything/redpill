@@ -1,27 +1,61 @@
 name: Build .skill bundle
 
-# Repackages dist/redpill-inventory.skill whenever the skill source changes,
-# so the downloadable bundle is always in sync with skills/**.
+# Tests the engine on every change that can affect what users install, then
+# repackages dist/redpill-inventory.skill so the downloadable bundle is always
+# in sync with skills/**.
 on:
   push:
     paths:
       - "skills/**"
       - "tests/**"
+      - "commands/**"
+      - ".claude-plugin/**"
+      - "examples/**"
       - "scripts/build_skill.sh"
+      - ".github/workflows/build-skill.yml"
     branches: [main]
+  pull_request:
   workflow_dispatch: {}
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
+  test:
+    name: test (${{ matrix.os }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    # The Windows leg is new and informational until it has a green history.
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, python: "3.8", experimental: false }
+          - { os: ubuntu-latest, python: "3.12", experimental: false }
+          - { os: windows-latest, python: "3.12", experimental: true }
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Manifests are valid JSON with the required fields
+        run: >
+          python -c "import json;
+          p=json.load(open('.claude-plugin/plugin.json'));
+          m=json.load(open('.claude-plugin/marketplace.json'));
+          assert p['name'] and p['version'] and p['description'];
+          assert m['name'] and m['owner'] and m['plugins'][0]['name']==p['name']"
+      - name: Run test suite (goldens + properties + reproducibility + robustness)
+        run: python -m unittest discover -s tests
 
-      - name: Run test suite (goldens + properties + reproducibility)
-        run: python3 -m unittest discover -s tests
+  build:
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
 
       - name: Build .skill bundle
         run: bash scripts/build_skill.sh

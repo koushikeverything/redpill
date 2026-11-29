@@ -1,5 +1,5 @@
 ---
-description: Explain the model, or walk one recommendation's arithmetic backwards
+description: Red Pill — explain the inventory model, or walk one recommendation's arithmetic backwards
 argument-hint: "[SKU and store, or blank for the model]"
 ---
 
@@ -11,4 +11,5 @@ if the row isn't there, say so.
 
 If no arguments: explain the model itself — the five formulas, the six-status ladder and its
 strict order, transfers-before-orders, and the never-guess rule — using the definitions in the
-skill's `references/formulas.md`. Keep it under a screen; offer depth on request.
+skill's `references/formulas.md`
+(`${CLAUDE_PLUGIN_ROOT}/skills/redpill-inventory/references/formulas.md`). Keep it under a screen; offer depth on request.

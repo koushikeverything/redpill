@@ -7,7 +7,7 @@ help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
 	  awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-22s\033[0m %s\n", $$1, $$2}'
 
-build: ## Package skill/ -> dist/redpill-inventory.skill
+build: ## Package skills/ -> dist/redpill-inventory.skill
 	@bash scripts/build_skill.sh
 
 sync: ## Fold an edited .skill back into skills/  (usage: make sync SKILL=path/to.skill)

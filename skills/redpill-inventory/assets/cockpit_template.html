@@ -316,8 +316,13 @@ const R = JSON.parse(document.getElementById('data').textContent);
 const K = R.kpis, RUN = R.run, PARAMS = (R.engine && R.engine.parameters) || {};
 const FI = K.financial_impact || {};
 const AP = R.assumptions_and_policies || {};
-const F0 = n => '₹' + Math.round(n).toLocaleString('en-IN');
-const F = n => n >= 1e7 ? '₹' + (n/1e7).toFixed(2) + 'cr' : n >= 1e5 ? '₹' + (n/1e5).toFixed(1) + 'L' : F0(n);
+/* currency is display-only: the symbol comes from the profile (report.run.config) */
+const CUR = (RUN.config && typeof RUN.config.currency === 'string' && RUN.config.currency.replace(/[<>&"']/g,'').trim().slice(0,6)) || '₹';
+const INR = CUR === '₹' || /^(rs\.?|inr)$/i.test(CUR);
+const F0 = n => CUR + Math.round(n).toLocaleString(INR ? 'en-IN' : 'en-US');
+const F = n => INR
+  ? (n >= 1e7 ? CUR + (n/1e7).toFixed(2) + 'cr' : n >= 1e5 ? CUR + (n/1e5).toFixed(1) + 'L' : F0(n))
+  : (n >= 1e9 ? CUR + (n/1e9).toFixed(2) + 'B' : n >= 1e6 ? CUR + (n/1e6).toFixed(2) + 'M' : F0(n));
 const SM = {
   OUT_OF_STOCK:{lab:'Out of stock',cls:'out',v:'--s-out'}, INCOMING:{lab:'Incoming',cls:'incoming',v:'--s-incoming'},
   CRITICAL:{lab:'Critical',cls:'critical',v:'--s-critical'}, REORDER:{lab:'Reorder',cls:'reorder',v:'--s-reorder'},
@@ -472,7 +477,7 @@ function render(){
         :(a,b)=>((a.days_of_stock??0)-(b.days_of_stock??0))||a.line-b.line);
     const ctl=`<div class="sortseg" role="group" aria-label="Ranking">
       <button class="sortbtn" data-srt="urgency" aria-pressed="${!byValue}">Rank by urgency</button>
-      <button class="sortbtn" data-srt="value" aria-pressed="${byValue}">Rank by ₹ at risk</button></div>`;
+      <button class="sortbtn" data-srt="value" aria-pressed="${byValue}">Rank by ${esc(CUR)} at risk</button></div>`;
     html = ctl+(rows.length?`<div class="list">${rows.map(itemHTML).join('')}</div>`:empty());
   } else if(state.lens==='reorders'){
     const rows=rowsAll.filter(r=>r.reorder_qty_net>0&&passRow(r))
@@ -676,7 +681,9 @@ function dl(name, lines){
   const blob=new Blob([lines.join('\n')],{type:'text/csv'});const a=document.createElement('a');
   a.href=URL.createObjectURL(blob);a.download=name;a.click();URL.revokeObjectURL(a.href);
 }
-const csvCell=v=>{if(v==null)return'';v=String(v);return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;};
+/* text cells that a spreadsheet would run as a formula are prefixed with ' */
+const csvCell=v=>{if(v==null)return'';const txt=typeof v==='string';v=String(v);
+  if(txt&&/^[=+\-@\t\r]/.test(v)&&!/^-?\d+(\.\d+)?$/.test(v))v="'"+v;return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v;};
 const dlBtn=document.getElementById('dlBtn'), dlMenu=document.getElementById('dlMenu');
 function closeDlMenu(){dlMenu.hidden=true;dlBtn.setAttribute('aria-expanded','false');}
 dlBtn.addEventListener('click',e=>{e.stopPropagation();

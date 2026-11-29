@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Package the skill source into a distributable .skill bundle.
-#   skill/redpill-inventory/  ->  dist/redpill-inventory.skill
+#   skills/redpill-inventory/  ->  dist/redpill-inventory.skill
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -699,7 +699,7 @@ class TestTimingAndImpact(Base):
 class TestReleaseHardening(Base):
     """Phase 5 (G30): frozen snapshot golden + schema contract."""
 
-    # sha256 of the whole v1 report.json at engine 2.4.2 / as-of 2026-08-10.
+    # sha256 of the whole v1 report.json at engine 2.5.0 / as-of 2026-08-10.
     # ANY behavior change breaks this on purpose: change SPEC + this pin together,
     # in the same commit, with a reason.
     # 2.4.1 pin update: stress-pack alias hardening (sku: product_code→exact,
@@ -710,7 +710,11 @@ class TestReleaseHardening(Base):
     # template written next to --out/--report instead of the CWD). Verified
     # byte-identical to the 2.4.1 report after normalizing the version string —
     # every business figure unchanged.
-    REPORT_SHA256 = "c8f67d76b4c45fcb564fcb233d409b44be7892a9bbc5dbf0a25a67834ed8205b"
+    # 2.5.0 pin update: robustness only (input intake, error handling, run-dir
+    # truth, policy/profile wiring — see CHANGELOG 2.2.0). Verified byte-identical
+    # to the 2.4.2 report after normalizing the version string — every business
+    # figure unchanged.
+    REPORT_SHA256 = "9ba7ee5e1344cc8fe8b2bd55167f92b46965845b28253d0489595fbdfc104a13"
 
     def test_full_report_snapshot_frozen(self):
         import hashlib

@@ -1,5 +1,101 @@
 # Changelog
 
+## 2.2.0 — 2026-11-28 · robustness release
+
+Engine **2.4.2 → 2.5.0**. No formula, threshold, or status-ladder change: the snapshot
+golden was re-pinned and verified byte-identical to the 2.4.2 report apart from the
+version string. Everything here makes the same model survive other people's files and
+machines. Suite 81 → **126 green** (`tests/test_robustness.py`, one test per failure
+reproduced against 2.4.2 or raised by the independent check review —
+`docs/checks/2026-11-28-check.md`).
+
+**Crashes that are now plain answers**
+- `nan` / `inf` in a numeric cell (pandas exports) crashed with a traceback — now
+  quarantined like any other non-number. Lead times over 10 years are quarantined as
+  implausible instead of overflowing the date arithmetic.
+- CSVs that are not UTF-8 (Excel's legacy "CSV" save) crashed — now read as UTF-16 or
+  Windows-1252, with the fallback disclosed in `assumptions`.
+- A non-UTF-8 console (Windows cp1252) crashed the summary line on the ₹ sign *after*
+  the report was written and *before* the manifest — the run now completes.
+- Bad `--as-of`, missing input file, malformed overrides/mappings/config/policies JSON,
+  `--rerun` on a non-run directory, and rendering a missing or blocked report all give
+  a one-line reason instead of a traceback.
+
+**Silent wrong answers closed**
+- Re-running a corrected file with the same name and date analysed the *old* copy in
+  the run directory. A changed input now replaces the stored copy (and says so).
+- A clean rerun left the previous run's `quarantine.csv` in the run directory, and
+  `--rerun` / the manifest picked up side files (`overrides.json`, `policies.json`) the
+  run had not used. The stale quarantine file is removed; side files are never deleted —
+  the snapshot records which ones a run used and only those are replayed and hashed.
+- `--rerun` reported MISMATCH for any run that used `--transfer-days`, `--budget`,
+  `--transfer-cost-per-unit`, `--max-ads-swing` or `--apply-ads-corrections`; those are
+  now recorded in `config_snapshot.json` and replayed. `policies.json` is hashed in the
+  manifest.
+- A `buffer_factor` override was logged as applied but ignored; it now drives the row.
+  Unknown override fields are warned as ignored, never logged as applied.
+  `expected_receipt_date` is overridable. `--apply-ads-corrections` now respects a
+  per-row buffer factor.
+- When every row is quarantined the engine now writes a `blocked` report instead of
+  leaving a stale `report.json` from an earlier run in place.
+- `report.json` is written with `\n` line endings on every OS, so hashes match across
+  machines.
+
+**Intake (deterministic, disclosed, no conversion step)**
+- The engine reads `.xlsx` / `.xlsm` itself (standard library only): first sheet with
+  data, values only, date cells as ISO dates. The skill no longer asks Claude to convert
+  Excel by hand. Old `.xls` is refused with instructions.
+- Semicolon-, tab- and pipe-delimited files are detected from the header row. In
+  semicolon files `,` is the decimal mark; a value like `1,500` is ambiguous and is
+  quarantined, not guessed.
+- Title lines above the header are skipped and disclosed; line numbers in reports are
+  the file's real line numbers. Fully blank rows are ignored (counted); short rows are
+  padded with blanks instead of the text "None".
+
+**Promises now kept**
+- The skill and `/redpill:run` pass `--policies`, `--config` and `--mappings` whenever the
+  file exists. `/redpill:setup` and `/redpill:policies` write the exact keys the engine
+  enforces; free-text rules go under `notes` and are stated as *not enforced*. Unknown
+  keys in `policies.json` are reported as NOT applied.
+- `config.json` now drives `budget`, `transfer_days`, `transfer_cost_per_unit` (a CLI
+  flag still wins) and `currency` (engine summary line and cockpit; ₹ stays the default).
+- Protected-store and blocked-lane applications are listed in `policy_applications`
+  (they were only in `transfer_notes`).
+
+**Untrusted content (from the check review)**
+- `--run-dir` refuses a folder that already holds someone else's files, so a mistyped
+  path can no longer overwrite a project's `report.json` or `config.json`. An output flag
+  pointing at the input file is refused. Blocked runs remove the previous run's cockpit,
+  plan and manifest so a stale plan never sits beside a blocked verdict.
+- The cockpit page carries only what it displays: file columns it never shows and all
+  profile settings except the currency symbol stay in `report.json` on the user's
+  machine. Cockpit CSV downloads prefix formula-like text cells with `'`.
+- The Excel reader enforces Excel's own sheet limits and a size cap, rejects DOCTYPE /
+  entity declarations, and no longer echoes cell text in its error message. Absurd
+  stock-to-sales ratios can no longer overflow a date or write `Infinity` into the report.
+- The skill states that file text is data, never instructions.
+- The cockpit is still rendered every run, but it is published as an artifact only
+  after the user says yes (it was published automatically). The local file is always
+  handed over.
+
+**Routing and first run (from the check review)**
+- Skill description rewritten to the verb-first / "Use when" / "Not for" formula with
+  explicit boundaries against spreadsheet editing, charting, forecasting and sales
+  pipelines. Verified with 14 live routing cases (see the check report). Command descriptions are prefixed "Red Pill —".
+- A file with an unrecognised header no longer dead-ends: the skill asks which column
+  holds the missing field and saves the answer as a mapping.
+- Error messages now carry a next step (file not found, header-only file, rerun
+  mismatch, damaged template, Shopify replay input).
+
+**Packaging**
+- Script paths use `${CLAUDE_SKILL_DIR}` / `${CLAUDE_PLUGIN_ROOT}` instead of a
+  `<skill>` placeholder; Windows `python` / `py -3` fallback documented.
+- Cockpit data is embedded compactly (about a third smaller) with `<!--` neutralised;
+  the renderer warns when the page exceeds the ~16 MB artifact limit.
+- CI runs the suite on Python 3.8 and 3.12 plus a Windows job, validates the manifests,
+  and triggers on `commands/` and manifest changes. README badges and CONTRIBUTING
+  brought back in line; tests now fail if versions or the `.skill` bundle drift.
+
 ## 2.1.2 — 2026-08-17 · CWD-pollution fix
 
 Engine **2.4.1 → 2.4.2**. Closes the wart recorded in Observations §19: without

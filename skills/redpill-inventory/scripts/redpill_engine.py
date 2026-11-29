@@ -47,7 +47,7 @@ import shutil
 import sys
 from datetime import date, timedelta
 
-ENGINE_VERSION = "2.4.2"
+ENGINE_VERSION = "2.5.0"
 SCHEMA_VERSION = "2.4.0"
 
 STATUSES = ["OUT_OF_STOCK", "INCOMING", "CRITICAL", "REORDER", "OVERSTOCK", "OPTIMAL"]
@@ -94,6 +94,10 @@ ALIASES = {
     "buffer_factor": (["buffer_factor", "bf"], []),
 }
 REQUIRED = ["sku", "store", "soh", "ads", "lead_time"]
+# Rules the engine enforces from policies.json. Anything else in that file is
+# disclosed as NOT applied — a rule nobody enforces must never look enforced.
+POLICY_KEYS = {"protected_stores", "no_transfer_lanes", "no_reorder_skus",
+               "lane_costs", "notes"}
 
 
 def map_headers(headers, forced=None):
@@ -133,6 +137,10 @@ def map_headers(headers, forced=None):
 
 # ---------------------------------------------------------------- value parsing
 CURRENCY_RE = re.compile(r"^(rs\.?|inr|₹|\$|€|£)\s*", re.IGNORECASE)
+# Set per run by read_table(): semicolon-delimited files use ',' as the decimal mark.
+_DECIMAL_COMMA = False
+_EU_NUM = re.compile(r"^-?\d{1,3}(\.\d{3})+,\d+$|^-?\d+,\d+$")
+MAX_LEAD_TIME_DAYS = 3650   # sanity bound, not a model parameter: beyond this it is a typo
 
 def fnum(v):
     """Parse a real-world number: '₹2,499' '1,240' '  8 ' '(500)'.
@@ -146,10 +154,20 @@ def fnum(v):
     neg = False
     if s.startswith("(") and s.endswith(")"):
         neg, s = True, s[1:-1]
+    if _DECIMAL_COMMA and "," in s:
+        t = s.replace(" ", "")
+        if not _EU_NUM.match(t):
+            return None, None
+        whole, frac = t.rsplit(",", 1)
+        if "." not in whole and len(frac) == 3:
+            return None, None      # '1,500' in a ';' file: 1.5 or 1500? never guess
+        s = whole.replace(".", "") + "." + frac
     s = s.replace(",", "").replace(" ", "")
     try:
         val = -float(s) if neg else float(s)
     except ValueError:
+        return None, None
+    if not math.isfinite(val):     # 'nan' / 'inf' (pandas exports) are not numbers
         return None, None
     note = None
     if raw not in (str(val), f"{val:g}", s):
@@ -159,15 +177,28 @@ def fnum(v):
     return val, note
 
 
+def _finite(x):
+    """None instead of inf/nan — non-finite numbers are not valid JSON."""
+    return x if x is not None and math.isfinite(x) else None
+
+
+def _iso_plus(start, days):
+    """start + floor(days) as an ISO date; None when it is beyond the calendar."""
+    try:
+        return (start + timedelta(days=math.floor(days))).isoformat()
+    except (OverflowError, ValueError):
+        return None
+
+
 # ---------------------------------------------------------------- row math
 def compute_row(soh, qoo, ads, lt, bf, tf, price=None):
     pipeline = soh + qoo
     buffer = ads * lt * bf
     rop = ads * lt
-    days = round(pipeline / ads, 2) if ads > 0 else None  # G8: never 0-for-unknown
+    days = _finite(round(pipeline / ads, 2)) if ads > 0 else None  # G8: never 0-for-unknown
     # G36: pipeline cover (days_of_stock) counts inbound that hasn't landed;
     # current cover counts only what is on the shelf right now.
-    current_cover = round(soh / ads, 2) if ads > 0 else None
+    current_cover = _finite(round(soh / ads, 2)) if ads > 0 else None
     # Status ladder — strict order, first match wins (formulas.md).
     if soh == 0 and qoo == 0:
         status, reason = "OUT_OF_STOCK", "SOH 0 and nothing on order — losing sales now"
@@ -347,9 +378,274 @@ def sha256(path):
 
 
 def jdump(obj, path):
-    with open(path, "w", encoding="utf-8") as f:
+    # newline="\n": report.json must hash identically on Windows, macOS and Linux
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
         json.dump(obj, f, indent=2, ensure_ascii=False, sort_keys=True)
         f.write("\n")
+
+
+def load_json(path, label, kind=dict):
+    """Read a user-supplied JSON side file; a clear message instead of a traceback."""
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            obj = json.load(f)
+    except (ValueError, OSError) as e:
+        sys.exit(f"{label} file '{path}' could not be read as JSON: {e}")
+    if not isinstance(obj, kind):
+        sys.exit(f"{label} file '{path}' must contain a JSON object ({{...}}).")
+    return obj
+
+
+# ---------------------------------------------------------------- input intake
+XLSX_EXT = (".xlsx", ".xlsm")
+DELIMITERS = [",", ";", "\t", "|"]
+HEADER_SCAN_ROWS = 30
+XLSX_MAX_ROWS, XLSX_MAX_COLS = 1048576, 16384      # Excel's own sheet limits
+XLSX_MAX_BYTES = 300 * 1024 * 1024                 # uncompressed size cap
+_BUILTIN_DATE_FMTS = set(range(14, 23)) | {45, 46, 47}
+
+
+def _xlsx_is_date_code(code):
+    c = re.sub(r'"[^"]*"|\[[^\]]*\]|\\.', "", code or "").lower()
+    return any(ch in c for ch in "ymdhs")
+
+
+def _xlsx_number(text, is_date, date1904):
+    try:
+        f = float(text)
+    except (TypeError, ValueError):
+        return "" if text is None else str(text)
+    if not math.isfinite(f):
+        return str(text)
+    if is_date:
+        try:
+            base = date(1904, 1, 1) if date1904 else date(1899, 12, 30)
+            return (base + timedelta(days=int(f))).isoformat()
+        except (OverflowError, ValueError):
+            return str(text)
+    if f == int(f) and abs(f) < 1e15:
+        return str(int(f))
+    return repr(round(f, 10))
+
+
+def read_xlsx(path):
+    """Values-only read of the first sheet that has data (stdlib only: an .xlsx is
+    a zip of XML). Returns (grid, notes) where grid is a list of rows of strings,
+    positioned by their real Excel row number."""
+    import zipfile
+    import zlib
+    import xml.etree.ElementTree as ET
+    ns = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    rns = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+    pns = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+    notes = []
+    try:
+        z = zipfile.ZipFile(path)
+    except (zipfile.BadZipFile, OSError):
+        sys.exit(f"'{os.path.basename(path)}' is not a readable Excel workbook. "
+                 f"If it is password-protected or an old .xls, re-save it as .xlsx or CSV.")
+    def _xml(member):
+        data = z.read(member)
+        if b"<!DOCTYPE" in data[:4096] or b"<!ENTITY" in data[:4096]:
+            raise ValueError("workbook XML declares a DOCTYPE/entity, which is not allowed")
+        return ET.fromstring(data)
+
+    with z:
+        if sum(i.file_size for i in z.infolist()) > XLSX_MAX_BYTES:
+            sys.exit(f"'{os.path.basename(path)}' expands to more than "
+                     f"{XLSX_MAX_BYTES // 1048576} MB — too large to read safely. "
+                     f"Split it, or export the data sheet as CSV.")
+        names = set(z.namelist())
+        if "xl/workbook.xml" not in names:
+            sys.exit(f"'{os.path.basename(path)}' is not an Excel workbook (.xlsx). "
+                     f"Re-save it as .xlsx or CSV.")
+        try:
+            shared = []
+            if "xl/sharedStrings.xml" in names:
+                for si in _xml("xl/sharedStrings.xml").iter(ns + "si"):
+                    shared.append("".join(t.text or "" for t in si.iter(ns + "t")))
+            date_xf = []
+            if "xl/styles.xml" in names:
+                sroot = _xml("xl/styles.xml")
+                custom = {}
+                for nf in sroot.iter(ns + "numFmt"):
+                    custom[int(nf.get("numFmtId", "0"))] = nf.get("formatCode", "")
+                xfs = sroot.find(ns + "cellXfs")
+                for xf in (list(xfs) if xfs is not None else []):
+                    fid = int(xf.get("numFmtId", "0"))
+                    date_xf.append(fid in _BUILTIN_DATE_FMTS
+                                   or (fid in custom and _xlsx_is_date_code(custom[fid])))
+            wb = _xml("xl/workbook.xml")
+            pr = wb.find(ns + "workbookPr")
+            date1904 = pr is not None and pr.get("date1904") in ("1", "true")
+            rels = {}
+            if "xl/_rels/workbook.xml.rels" in names:
+                for rel in _xml("xl/_rels/workbook.xml.rels").iter(
+                        pns + "Relationship"):
+                    tgt = rel.get("Target", "")
+                    rels[rel.get("Id")] = (tgt.lstrip("/") if tgt.startswith("/")
+                                           else "xl/" + tgt)
+            sheets = []
+            for sh in wb.iter(ns + "sheet"):
+                member = rels.get(sh.get(rns + "id"))
+                if member in names:
+                    sheets.append((sh.get("name", ""), member,
+                                   sh.get("state", "visible") != "visible"))
+            sheets.sort(key=lambda s: s[2])        # visible sheets first, order kept
+            for name, member, _hidden in sheets:
+                grid = []
+                for row in _xml(member).iter(ns + "row"):
+                    cells, nxt = {}, 0
+                    for c in row.iter(ns + "c"):
+                        ref = c.get("r") or ""
+                        letters = "".join(ch for ch in ref if ch.isalpha()).upper()
+                        if letters:
+                            col = 0
+                            for ch in letters:
+                                col = col * 26 + (ord(ch) - 64)
+                            col -= 1
+                        else:
+                            col = nxt
+                        nxt = col + 1
+                        t = c.get("t")
+                        v = c.find(ns + "v")
+                        if t == "inlineStr":
+                            val = "".join(x.text or "" for x in c.iter(ns + "t"))
+                        elif v is None or v.text is None:
+                            val = ""
+                        elif t == "s":
+                            val = shared[int(v.text)]
+                        elif t == "b":
+                            val = "TRUE" if v.text == "1" else "FALSE"
+                        elif t in ("str", "e"):
+                            val = v.text          # formula text / '#N/A' -> engine quarantines
+                        else:
+                            sidx = int(c.get("s", "0") or 0)
+                            val = _xlsx_number(
+                                v.text, sidx < len(date_xf) and date_xf[sidx], date1904)
+                        if val != "":
+                            cells[col] = val
+                    rnum = int(row.get("r") or (len(grid) + 1))
+                    if rnum > XLSX_MAX_ROWS or (cells and max(cells) >= XLSX_MAX_COLS):
+                        raise ValueError("a cell reference is outside Excel's sheet limits")
+                    while len(grid) < rnum - 1:
+                        grid.append([])
+                    width = (max(cells) + 1) if cells else 0
+                    grid.append([cells.get(i, "") for i in range(width)])
+                while grid and not any(grid[-1]):
+                    grid.pop()
+                if any(any(r) for r in grid):
+                    if len(sheets) > 1:
+                        notes.append(f"Excel workbook has {len(sheets)} sheets — read "
+                                     f"'{name}' (first sheet with data); others ignored.")
+                    return grid, notes
+        except (ET.ParseError, KeyError, IndexError, ValueError, RuntimeError,
+                NotImplementedError, zipfile.BadZipFile, zlib.error, OverflowError) as e:
+            # the exception text can quote cell content — name the kind, not the text
+            sys.exit(f"'{os.path.basename(path)}' could not be read as an Excel workbook "
+                     f"({type(e).__name__}). If it is password-protected or damaged, "
+                     f"re-save it as .xlsx or CSV and retry.")
+    return [], notes
+
+
+def _decode(path):
+    with open(path, "rb") as f:
+        data = f.read()
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return data.decode("utf-16", errors="replace"), None
+    if b"\x00" in data[:4096]:
+        sys.exit(f"'{os.path.basename(path)}' looks like a binary file, not CSV text. "
+                 f"If it is an old Excel .xls, re-save it as .xlsx or CSV.")
+    try:
+        return data.decode("utf-8-sig"), None
+    except UnicodeDecodeError:
+        return (data.decode("cp1252", errors="replace"),
+                "Input file is not UTF-8 — read as Windows-1252 (Excel's legacy CSV "
+                "encoding). Check names with accented or currency characters.")
+
+
+def read_table(path, forced_map=None):
+    """Read CSV/TSV/Excel into (headers, [(line, rowdict)], notes).
+    Deterministic intake: encoding fallback, delimiter detection, and header-row
+    detection (title lines above the header are skipped — and disclosed)."""
+    global _DECIMAL_COMMA
+    _DECIMAL_COMMA = False
+    notes = []
+    ext = os.path.splitext(path)[1].lower()
+    with open(path, "rb") as f:
+        magic = f.read(8)
+    if ext == ".xls" or magic.startswith(b"\xd0\xcf\x11\xe0"):
+        sys.exit(f"'{os.path.basename(path)}' is an old-format Excel file (.xls), which "
+                 f"this engine cannot read. Re-save it as .xlsx or CSV and rerun.")
+    if ext in XLSX_EXT or magic.startswith(b"PK\x03\x04"):
+        grid, notes = read_xlsx(path)
+        grids = {",": grid}
+    else:
+        import io
+        text, enc_note = _decode(path)
+        if enc_note:
+            notes.append(enc_note)
+        grids = {}
+        for d in DELIMITERS:
+            try:
+                grids[d] = list(csv.reader(io.StringIO(text, newline=""), delimiter=d))
+            except csv.Error:
+                grids[d] = []
+
+    best = (0, True, 0, ",")           # (required columns found, is-comma, -row, delim)
+    for d, grid in grids.items():
+        for idx, cells in enumerate(grid[:HEADER_SCAN_ROWS]):
+            hdrs = [str(c) for c in cells]
+            if len([h for h in hdrs if h.strip()]) < 2:
+                continue
+            found = map_headers(hdrs, forced_map)[0]
+            score = sum(1 for t in REQUIRED if t in found)
+            cand = (score, d == ",", -idx, d)
+            if cand[:3] > best[:3]:
+                best = cand
+    score, _, neg_idx, delim = best
+    hidx = -neg_idx if score else 0
+    grid = grids.get(delim) or []
+    while hidx < len(grid) and not grid[hidx] and not score:
+        hidx += 1                      # leading blank lines (legacy DictReader behavior)
+    if hidx >= len(grid):
+        return [], [], notes
+    headers = [str(c) for c in grid[hidx]]
+    if delim != ",":
+        label = {";": "semicolon", "\t": "tab", "|": "pipe"}[delim]
+        notes.append(f"Input is {label}-delimited (detected from the header row).")
+        if delim == ";":
+            _DECIMAL_COMMA = True
+            notes.append("Semicolon-delimited file: ',' is read as the decimal mark "
+                         "(2,5 = 2.5); ambiguous values like '1,500' are quarantined, "
+                         "not guessed.")
+    if hidx > 0 and score:
+        notes.append(f"Header row found on line {hidx + 1}; the {hidx} line(s) above "
+                     f"it were treated as titles and ignored.")
+    dups = sorted({h for h in headers if h.strip() and headers.count(h) > 1})
+    if dups:
+        notes.append(f"Duplicate column header(s) {dups}: the last occurrence of each "
+                     f"is used.")
+    rows, blank, wide = [], 0, 0
+    for n, cells in enumerate(grid[hidx + 1:], start=hidx + 2):
+        if not cells:
+            continue
+        cells = [str(c) for c in cells]
+        if not any(c.strip() for c in cells):
+            blank += 1
+            continue
+        if len(cells) > len(headers):
+            if any(c.strip() for c in cells[len(headers):]):
+                wide += 1
+            cells = cells[:len(headers)]
+        cells += [""] * (len(headers) - len(cells))
+        rows.append((n, dict(zip(headers, cells))))
+    if blank:
+        notes.append(f"{blank} completely blank row(s) ignored.")
+    if wide:
+        notes.append(f"{wide} row(s) had more cells than the header has columns — the "
+                     f"extra cells were ignored.")
+    return headers, rows, notes
 
 
 # ---------------------------------------------------------------- ask-back (G13)
@@ -571,29 +867,59 @@ def size_curve_breaks(rows):
 def run(args):
     warnings, assumptions, provenance = [], [], []
 
-    with open(args.input, newline="", encoding="utf-8-sig") as f:
-        reader = csv.DictReader(f)
-        raw = list(reader)
-        headers = reader.fieldnames or []
-    if not raw:
-        sys.exit("Empty input file. Run with --template to get the required format.")
-
     forced_map, ovmap, config = {}, {}, None
     if getattr(args, "mappings", None) and os.path.exists(args.mappings):
-        with open(args.mappings, encoding="utf-8") as f:
-            forced_map = json.load(f)
+        forced_map = load_json(args.mappings, "mappings")
     if getattr(args, "overrides", None) and os.path.exists(args.overrides):
-        with open(args.overrides, encoding="utf-8") as f:
-            ov = json.load(f)
-        forced_map.update(ov.get("mappings", {}))
-        ovmap = {int(o["line"]): o for o in ov.get("rows", [])}
+        ov = load_json(args.overrides, "overrides")
+        if isinstance(ov.get("mappings"), dict):
+            forced_map.update(ov["mappings"])
+        try:
+            ovmap = {int(o["line"]): o for o in (ov.get("rows") or [])}
+        except (TypeError, KeyError, ValueError):
+            sys.exit(f"overrides file '{args.overrides}': every entry in \"rows\" needs "
+                     f"a numeric \"line\", e.g. {{\"line\": 164, \"set\": {{\"lead_time\": 7}}}}.")
     if getattr(args, "config", None) and os.path.exists(args.config):
-        with open(args.config, encoding="utf-8") as f:
-            config = json.load(f)
+        config = load_json(args.config, "config")
     policies = None
     if getattr(args, "policies", None) and os.path.exists(args.policies):
-        with open(args.policies, encoding="utf-8") as f:
-            policies = json.load(f)
+        policies = load_json(args.policies, "policies")
+        try:
+            for key in ("protected_stores", "no_reorder_skus"):
+                if not isinstance(policies.get(key, []), list):
+                    raise ValueError(f"\"{key}\" must be a list of names")
+            for a, b in policies.get("no_transfer_lanes", []):
+                pass
+            for a, b, c in policies.get("lane_costs", []):
+                float(c)
+        except (TypeError, ValueError) as e:
+            sys.exit(f"policies file '{args.policies}' is malformed ({e}). Expected: "
+                     f"protected_stores [names], no_reorder_skus [skus], "
+                     f"no_transfer_lanes [[from, to]], lane_costs [[from, to, cost]].")
+        for key in sorted(policies):
+            if key not in POLICY_KEYS:
+                warnings.append(f"policies.json entry '{key}' is not a rule the engine "
+                                f"can enforce — it was NOT applied to this run")
+
+    headers, raw, intake_notes = read_table(args.input, forced_map)
+    if not raw:
+        sys.exit("No data rows found — the file is empty or has only a header. Add one "
+                 "row per SKU x store, or run with --template to get the required format.")
+    assumptions.extend(intake_notes)
+
+    # Profile-driven run parameters: an explicit CLI flag wins, else config.json.
+    for key in ("budget", "transfer_days", "transfer_cost_per_unit"):
+        cfg_v = (config or {}).get(key)
+        if getattr(args, key, 0) or cfg_v in (None, "", 0):
+            continue
+        try:
+            num = float(cfg_v)
+            if not math.isfinite(num) or num < 0:
+                raise ValueError
+            setattr(args, key, num)
+        except (TypeError, ValueError):
+            warnings.append(f"config '{key}' is not a usable number ('{cfg_v}') — ignored")
+    currency = str((config or {}).get("currency") or "₹")
 
     mapping, passthrough_cols, ambiguous = map_headers(headers, forced_map)
     missing = [t for t in REQUIRED if t not in mapping]
@@ -611,6 +937,7 @@ def run(args):
             f"required columns not found: {missing}",
             f"columns seen: {[norm_header(h) for h in headers]}"]
         jdump(report_min, args.report)
+        _clear_stale_outputs(args, also=("quarantine.csv",))
         path = write_template(aux_out_path(args, "redpill_input_template.csv"))
         sys.exit(f"Missing required columns: {missing}. Mapping report -> {args.report}. "
                  f"A fill-in template was written to {path}.")
@@ -624,15 +951,20 @@ def run(args):
     rows, gaps = [], []
     first_seen = {}   # key -> (line, kept_bool)  — deterministic duplicate rule (G8)
     overrides_applied = 0
-    for i, r in enumerate(raw, start=2):
+    bf_by_line = {}
+    for i, r in raw:
         ov = ovmap.get(i, {})
+        if not isinstance(ov, dict):
+            ov = {}
         if ov.get("skip"):
             assumptions.append(f"line {i}: row skipped by user override "
                                f"({ov.get('reason', 'no reason given')})")
             overrides_applied += 1
             continue
-        sets = ov.get("set", {})
-        sku = str(sets.get("sku", r[src["sku"]])).strip()
+        sets = ov.get("set") or {}
+        if not isinstance(sets, dict):
+            sets = {}
+        sku =str(sets.get("sku", r[src["sku"]])).strip()
         store = str(sets.get("store", r[src["store"]])).strip()
         problems, row_prov, row_warn = [], [], []
         if sets:
@@ -669,9 +1001,19 @@ def run(args):
 
         # user overrides (G13/G14): explicit, provenance-logged, never silent
         _local = {"soh": soh, "qoo": qoo, "ads": ads, "lead_time": lt, "price": price,
-                  "reserved": reserved, "damaged": damaged, "case_pack": case_pack}
+                  "reserved": reserved, "damaged": damaged, "case_pack": case_pack,
+                  "buffer_factor": None}
         for field, new in sets.items():
             if field in ("sku", "store", "resolution"):
+                continue
+            if field == "expected_receipt_date":
+                row_prov.append(f"expected_receipt_date: user override "
+                                f"{eta or '(blank)'} -> {new}")
+                eta = str(new).strip() or None
+                continue
+            if field not in _local:
+                row_warn.append(f"override field '{field}' is not recognised — ignored "
+                                f"(nothing was changed for it)")
                 continue
             newv, _ = fnum(new)
             if newv is None:
@@ -725,6 +1067,9 @@ def run(args):
         if lt is None or lt <= 0:
             problems.append(f"lead_time missing or <= 0 ('{lt_raw}') — need supplier days "
                             f"for this SKU at this store")
+        elif lt > MAX_LEAD_TIME_DAYS:
+            problems.append(f"lead_time implausible ('{lt_raw}' days is over 10 years) — "
+                            f"check the units; need supplier days")
         if price is None and price_raw not in ("", None) and "price" in src:
             row_warn.append(f"price unreadable ('{price_raw}') — order/transfer values "
                             f"omitted for this row")  # G1: never silent
@@ -737,6 +1082,12 @@ def run(args):
                 bf = bf_row
                 if bf_row != args.buffer_factor:
                     assumptions.append(f"{sku}/{store}: per-row buffer factor {bf_row:g} used")
+        if _local["buffer_factor"] is not None:
+            if _local["buffer_factor"] <= 0:
+                problems.append(f"override for buffer_factor must be > 0 "
+                                f"('{sets.get('buffer_factor')}')")
+            else:
+                bf = _local["buffer_factor"]
 
         if problems:
             gap = {"line": i, "sku": sku, "store": store,
@@ -748,6 +1099,7 @@ def run(args):
                 first_seen[key] = (i, False)
             continue
         first_seen[key] = (i, True)
+        bf_by_line[i] = bf
 
         d = compute_row(soh, qoo, ads, lt, bf, args.target_factor, price)
         d.update({
@@ -766,6 +1118,14 @@ def run(args):
 
     if not rows:
         _write_quarantine(args.gaps, gaps)
+        # A blocked report replaces any stale report.json from an earlier run here.
+        report_min["run"]["verdict"] = "blocked"
+        report_min["run"]["verdict_reasons"] = [
+            f"no usable rows — all {len(gaps)} row(s) quarantined"]
+        report_min["quarantine"] = build_candidates(gaps, [], src)
+        report_min["assumptions"], report_min["warnings"] = assumptions, warnings
+        jdump(report_min, args.report)
+        _clear_stale_outputs(args)
         sys.exit(f"No valid rows — all {len(gaps)} rows quarantined to {args.gaps}. "
                  f"Fix the 'reason' items and rerun.")
 
@@ -791,7 +1151,8 @@ def run(args):
                                    f"({c['confidence']} confidence) — applied by flag")
             r["ads"] = new
             d = compute_row(r["soh"], r["qoo"], r["ads"], r["lead_time"],
-                            args.buffer_factor, args.target_factor, r["price"])
+                            bf_by_line.get(r["line"], args.buffer_factor),
+                            args.target_factor, r["price"])
             r.update(d)
             r["reorder_qty_net"] = r["reorder_qty"]
     # clearance / no-reorder policy (G25)
@@ -872,8 +1233,7 @@ def run(args):
             gap = (eta_d - as_of).days - dry_days
             if gap > 0:      # shelf goes dark before the inbound lands
                 r["stockout_before_inbound_days"] = round(gap, 1)
-                r["projected_stockout_date"] = (
-                    as_of + timedelta(days=math.floor(dry_days))).isoformat()
+                r["projected_stockout_date"] = _iso_plus(as_of, dry_days)
                 stockout_before_inbound += 1
                 if r["soh"] > 0:   # empty-shelf rows already say INCOMING
                     r["warnings"].append(
@@ -881,12 +1241,10 @@ def run(args):
                         f"{r['stockout_before_inbound_days']:g} day(s) before "
                         f"inbound lands ({eta_d.isoformat()})")
             else:            # inbound lands in time; total pipeline sets the date
-                r["projected_stockout_date"] = (
-                    as_of + timedelta(days=math.floor((r["soh"] + r["qoo"])
-                                                      / r["ads"]))).isoformat()
+                r["projected_stockout_date"] = _iso_plus(as_of, (r["soh"] + r["qoo"])
+                                                      / r["ads"])
         else:
-            r["projected_stockout_date"] = (
-                as_of + timedelta(days=math.floor(dry_days))).isoformat()
+            r["projected_stockout_date"] = _iso_plus(as_of, dry_days)
     if eta_assumed:
         assumptions.append("rows with inbound but no expected receipt date: stockout "
                            "projection assumes arrival at the supplier lead time")
@@ -1058,7 +1416,10 @@ def run(args):
         "ads_corrections": ads_corrections,
         "plausibility_flags": plausibility,
         "size_curve_breaks": curve_breaks,
-        "policy_applications": [w for w in warnings if "policy" in w or "protected" in w],
+        "policy_applications": (
+            [w for w in warnings if "policy" in w or "protected" in w]
+            + [n for n in transfer_notes
+               if "protected store" in n or "blocked by policy" in n]),
         "urgency": [{"sku": r["sku"], "store": r["store"], "status": r["status"],
                      "days_of_stock": r["days_of_stock"],
                      "reorder_qty_net": r["reorder_qty_net"]} for r in urgency],
@@ -1117,6 +1478,8 @@ def run(args):
 
     if gaps:
         _write_quarantine(args.gaps, gaps)
+    elif getattr(args, "run_dir", None) and os.path.isfile(args.gaps):
+        os.remove(args.gaps)       # a clean rerun must not leave last run's quarantine
 
     # compact compatibility summary (subset of report.json — never diverges)
     jdump({"schema_version": SCHEMA_VERSION, "kpis": kpis,
@@ -1131,8 +1494,9 @@ def run(args):
     msg = (f"[{verdict.upper()}] {n} rows -> {args.out}; report -> {args.report}; "
            f"health {kpis['health_pct']}% (action {kpis['action_rate_pct']}% / "
            f"excess {kpis['excess_rate_pct']}%); transfers {len(transfers)} "
-           f"(₹{kpis['transfers']['value']:,.0f} moved, est ₹{kpis['transfers']['est_saving']:,.0f}); "
-           f"orders net ₹{net_order:,.0f} (gross ₹{gross_order:,.0f})")
+           f"({currency}{kpis['transfers']['value']:,.0f} moved, "
+           f"est {currency}{kpis['transfers']['est_saving']:,.0f}); "
+           f"orders net {currency}{net_order:,.0f} (gross {currency}{gross_order:,.0f})")
     if gaps:
         msg += f"\n⚠ {len(gaps)} row(s) quarantined -> {args.gaps} (fill-in form; fix and rerun)"
     print(msg)
@@ -1149,30 +1513,75 @@ def _write_quarantine(path, gaps):
 
 
 # ---------------------------------------------------------------- run dirs (G32)
+SIDE_FILES = (("overrides", "overrides.json"), ("mappings", "mappings.json"),
+              ("config", "config.json"), ("policies", "policies.json"))
+
+
+def _clear_stale_outputs(args, also=()):
+    """A blocked run must not leave the previous run's plan beside its verdict.
+    Only files the engine/renderer themselves write are ever removed."""
+    rd = getattr(args, "run_dir", None)
+    if not rd:
+        return
+    for name in ("computed.csv", "summary.json", "cockpit.html",
+                 "run-manifest.json") + tuple(also):
+        p = os.path.join(rd, name)
+        if os.path.isfile(p):
+            os.remove(p)
+
+
 def setup_run_dir(args):
     rd = args.run_dir
+    if os.path.isdir(rd) and not os.path.exists(os.path.join(rd, "config_snapshot.json")):
+        foreign = sorted(n for n in os.listdir(rd) if n not in ("input", "overrides.json"))
+        if foreign:
+            sys.exit(f"--run-dir '{rd}' already contains other files ({foreign[0]}"
+                     f"{', ...' if len(foreign) > 1 else ''}) and is not a Red Pill run "
+                     f"directory. Use a new or empty folder, e.g. .redpill/runs/<date> — "
+                     f"the engine writes report.json, computed.csv and more into it.")
     os.makedirs(os.path.join(rd, "input"), exist_ok=True)
     input_copy = os.path.join(rd, "input", os.path.basename(args.input))
     if not os.path.exists(input_copy):
         shutil.copy2(args.input, input_copy)
+    elif (os.path.abspath(args.input) != os.path.abspath(input_copy)
+          and sha256(args.input) != sha256(input_copy)):
+        # Same file name, different content: the caller fixed the file and reran.
+        # Analysing the old copy would silently report stale numbers.
+        shutil.copy2(args.input, input_copy)
+        print(f"note: '{os.path.basename(input_copy)}' changed since the last run in "
+              f"{rd} — the stored input copy was replaced and the run recomputed.",
+              file=sys.stderr)
     args.input = input_copy          # analyze the immutable copy
     args.out = os.path.join(rd, "computed.csv")
     args.summary = os.path.join(rd, "summary.json")
     args.gaps = os.path.join(rd, "quarantine.csv")
     args.report = os.path.join(rd, "report.json")
-    for attr, name in (("overrides", "overrides.json"), ("mappings", "mappings.json"),
-                       ("config", "config.json"), ("policies", "policies.json")):
+    used = []
+    for attr, name in SIDE_FILES:
         src_path = getattr(args, attr, None)
+        dst = os.path.join(rd, name)
         if src_path and os.path.exists(src_path):
-            dst = os.path.join(rd, name)
             if os.path.abspath(src_path) != os.path.abspath(dst):
                 shutil.copy2(src_path, dst)
             setattr(args, attr, dst)
+            used.append(name)
+        else:
+            # Not part of this run. A copy left here by an earlier run (or the
+            # user's saved answers) is never deleted — it is simply not used, and
+            # the snapshot below records that so --rerun ignores it too.
+            setattr(args, attr, None)
+    args.side_files = used
     jdump({"engine_version": ENGINE_VERSION, "schema_version": SCHEMA_VERSION,
            "as_of": args.as_of, "input_file": os.path.basename(input_copy),
+           "side_files": used,
            "parameters": {"buffer_factor": args.buffer_factor,
                           "target_factor": args.target_factor,
-                          "savings_rate": args.savings_rate}},
+                          "savings_rate": args.savings_rate,
+                          "max_ads_swing": args.max_ads_swing,
+                          "transfer_days": args.transfer_days,
+                          "transfer_cost_per_unit": args.transfer_cost_per_unit,
+                          "budget": args.budget,
+                          "apply_ads_corrections": bool(args.apply_ads_corrections)}},
           os.path.join(rd, "config_snapshot.json"))
     return rd
 
@@ -1180,8 +1589,8 @@ def setup_run_dir(args):
 def write_manifest(args):
     rd = args.run_dir
     outputs = {}
-    for name in ["report.json", "computed.csv", "summary.json", "quarantine.csv",
-                 "overrides.json", "mappings.json", "config.json"]:
+    for name in (["report.json", "computed.csv", "summary.json", "quarantine.csv"]
+                 + list(getattr(args, "side_files", []))):
         p = os.path.join(rd, name)
         if os.path.exists(p):
             outputs[name] = sha256(p)
@@ -1193,22 +1602,41 @@ def write_manifest(args):
 
 def rerun(run_dir):
     """Reproduce a prior run from its directory and verify identical report.json."""
-    cfg = json.load(open(os.path.join(run_dir, "config_snapshot.json")))
-    manifest = json.load(open(os.path.join(run_dir, "run-manifest.json")))
+    for needed in ("config_snapshot.json", "run-manifest.json"):
+        if not os.path.exists(os.path.join(run_dir, needed)):
+            sys.exit(f"'{run_dir}' is not a completed run directory ({needed} missing) — "
+                     f"nothing to reproduce.")
+    cfg = load_json(os.path.join(run_dir, "config_snapshot.json"), "config snapshot")
+    manifest = load_json(os.path.join(run_dir, "run-manifest.json"), "run manifest")
+    prm = cfg["parameters"]
+    # Only the side files the run actually used are replayed (older snapshots do
+    # not record this and fall back to whatever is present).
+    side = cfg.get("side_files")
+
+    def side_path(name):
+        return (os.path.join(run_dir, name)
+                if side is None or name in side else None)
+
     args = argparse.Namespace(
-        input=os.path.join(run_dir, "input", cfg["input_file"]),
+        input=os.path.join(run_dir, "input", os.path.basename(str(cfg["input_file"]))),
         as_of=cfg["as_of"],
-        buffer_factor=cfg["parameters"]["buffer_factor"],
-        target_factor=cfg["parameters"]["target_factor"],
-        savings_rate=cfg["parameters"]["savings_rate"],
+        buffer_factor=prm["buffer_factor"],
+        target_factor=prm["target_factor"],
+        savings_rate=prm["savings_rate"],
         out=os.devnull, summary=os.devnull, gaps=os.devnull,
         report=os.path.join(run_dir, "report.rerun.json"),
-        overrides=os.path.join(run_dir, "overrides.json"),
-        mappings=os.path.join(run_dir, "mappings.json"),
-        config=os.path.join(run_dir, "config.json"),
-        max_ads_swing=0.5, transfer_days=0, budget=0, transfer_cost_per_unit=0,
-        policies=os.path.join(run_dir, "policies.json"),
-        apply_ads_corrections=False,
+        overrides=side_path("overrides.json"),
+        mappings=side_path("mappings.json"),
+        config=side_path("config.json"),
+        # every flag that shapes the numbers is replayed (older snapshots lack
+        # these keys and fall back to the defaults they were written under)
+        max_ads_swing=prm.get("max_ads_swing", 0.5),
+        transfer_days=prm.get("transfer_days", 0),
+        budget=prm.get("budget", 0),
+        transfer_cost_per_unit=prm.get("transfer_cost_per_unit", 0),
+        policies=side_path("policies.json"),
+        apply_ads_corrections=prm.get("apply_ads_corrections", False),
+        run_dir=None,
     )
     run(args)
     old = manifest["outputs"].get("report.json")
@@ -1218,6 +1646,13 @@ def rerun(run_dir):
           f"(report.json {new[:12]} vs recorded {str(old)[:12]})")
     if ok:
         os.remove(args.report)
+    else:
+        was = cfg.get("engine_version")
+        why = (f"the run was made with engine {was}, this is {ENGINE_VERSION}"
+               if was != ENGINE_VERSION else
+               "a file in the run directory changed after the run")
+        print(f"Likely cause: {why}. Do not rely on the recorded report — run the "
+              f"analysis again to get a fresh one (new output kept at {args.report}).")
     return 0 if ok else 1
 
 
@@ -1264,6 +1699,14 @@ def main():
                         "this run's math — normally done after user approval (G14)")
     args = p.parse_args()
 
+    # Consoles that are not UTF-8 (Windows cp1252) must not crash the run on a
+    # currency symbol in the summary line — degrade the character, keep the run.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
     if args.rerun:
         sys.exit(rerun(args.rerun))
     if args.template or not args.input:
@@ -1273,7 +1716,24 @@ def main():
         return
     if args.as_of is None:
         args.as_of = date.today().isoformat()
-    date.fromisoformat(args.as_of)  # validate early
+    try:
+        date.fromisoformat(args.as_of)  # validate early
+    except ValueError:
+        sys.exit(f"--as-of must be a date written YYYY-MM-DD (for example 2026-08-11); "
+                 f"got '{args.as_of}'.")
+    if not os.path.isfile(args.input):
+        sys.exit(f"Input file not found: '{args.input}'. Check the path (quote it if it "
+                 f"contains spaces), or run with --template to get a blank form.")
+    if not args.run_dir:
+        for flag in ("out", "summary", "report", "gaps"):
+            dest = getattr(args, flag)
+            if dest and os.path.abspath(dest) == os.path.abspath(args.input):
+                sys.exit(f"--{flag} points at the input file itself ('{dest}') — choose "
+                         f"another output path or use --run-dir; the input is never "
+                         f"overwritten.")
+    for flag in ("buffer_factor", "target_factor"):
+        if not getattr(args, flag) > 0:
+            sys.exit(f"--{flag.replace('_', '-')} must be greater than 0.")
     if args.gaps is None:
         args.gaps = aux_out_path(args, "data_gaps.csv")
     if args.run_dir:

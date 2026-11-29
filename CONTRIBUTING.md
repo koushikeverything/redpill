@@ -14,7 +14,7 @@ Skill plus a dependency-free Python engine — so the contribution loop is short
 | `skills/redpill-inventory/references/report-template.md` | Report + demand-plan layout. |
 | `skills/redpill-inventory/scripts/redpill_engine.py` | Deterministic calculator. |
 | `scripts/build_skill.sh` | Packages `skills/` → `dist/redpill-inventory.skill`. |
-| `scripts/sync_from_skill.sh` | Unpacks an edited `.skill` back into `skill/`. |
+| `scripts/sync_from_skill.sh` | Unpacks an edited `.skill` back into `skills/`. |
 | `dist/` | Generated `.skill` package. |
 
 ## The one rule
@@ -27,9 +27,10 @@ don't guess. This invariant is what makes Red Pill trustworthy.
 ## Make targets
 
 ```bash
-make build                       # skill/ → dist/redpill-inventory.skill
-make sync SKILL=path/to.skill    # unpack an edited .skill into skill/
-make test                        # run the engine on examples/sample_mis.csv
+make build                       # skills/ → dist/redpill-inventory.skill
+make sync SKILL=path/to.skill    # unpack an edited .skill into skills/
+make test                        # full suite: goldens, properties, reproducibility, robustness
+make smoke                       # quick engine run on examples/sample_mis.csv
 make clean                       # remove generated computed.csv/summary.json/etc.
 ```
 

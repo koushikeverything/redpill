@@ -12,9 +12,9 @@
 
 <p>
   <a href="https://github.com/koushikeverything/redpill/actions/workflows/build-skill.yml"><img src="https://github.com/koushikeverything/redpill/actions/workflows/build-skill.yml/badge.svg" alt="CI"></a>
-  <img src="https://img.shields.io/badge/plugin-2.1.0-C96442" alt="Plugin 2.1.0">
-  <img src="https://img.shields.io/badge/engine-2.4.0-C96442" alt="Engine 2.4.0">
-  <img src="https://img.shields.io/badge/tests-62%20passing-3E7B4F" alt="62 tests passing">
+  <img src="https://img.shields.io/badge/plugin-2.2.0-C96442" alt="Plugin 2.2.0">
+  <img src="https://img.shields.io/badge/engine-2.5.0-C96442" alt="Engine 2.5.0">
+  <img src="https://img.shields.io/badge/tests-126%20passing-3E7B4F" alt="126 tests passing">
   <img src="https://img.shields.io/badge/python-3.8%2B%20stdlib%20only-1F1E1D" alt="Python 3.8+, stdlib only">
   <img src="https://img.shields.io/badge/advisory--only-no%20telemetry-3670B2" alt="Advisory only, no telemetry">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-6E6A63" alt="MIT license"></a>
@@ -53,19 +53,23 @@ your own Claude conversation.
 
 **Claude Code** (two commands, then it's available in every session):
 
-```bash
+```text
 /plugin marketplace add koushikeverything/redpill
 ```
 
-```bash
+```text
 /plugin install redpill@koushik-skills
 ```
+
+(These are typed into Claude Code's message box, not a terminal.)
 
 > If that fails over SSH, use
 > `/plugin marketplace add https://github.com/koushikeverything/redpill.git`.
 
-**Claude desktop / web (no `/plugin` menu):** copy the `skills/redpill-inventory/` folder
-into `~/.claude/skills/`, or upload `dist/redpill-inventory.skill`.
+**Claude desktop / web (no `/plugin` menu):** upload `dist/redpill-inventory.skill` as a
+skill. (On a computer with Claude Code you can instead copy the `skills/redpill-inventory/`
+folder into `~/.claude/skills/`.) A skill-only install has no `/redpill:*` commands — just
+describe what you want, e.g. "run redpill on this file".
 
 **No Claude at all?** The engine also runs standalone — see
 [Running without AI](#running-without-ai) below.
@@ -94,8 +98,9 @@ into `~/.claude/skills/`, or upload `dist/redpill-inventory.skill`.
 ## Prerequisites
 
 1. **Claude** — Claude Code (CLI/desktop/web) with plugin support, or any Claude surface
-   where you can add the skill. For the standalone engine: just **Python 3.8+** (standard
-   library only — nothing to install).
+   where you can add the skill. The engine needs **Python 3.8+** on the machine Claude
+   runs on (standard library only — nothing else to install); claude.ai's sandbox already
+   has it.
 2. **Your stock file** (Excel or CSV) with one row per product-per-store, containing at
    minimum these five things:
 
@@ -578,7 +583,7 @@ byte anywhere and the fingerprint changes). Six months later, `--rerun` replays 
 from its own stored inputs and verifies the output is **byte-identical**. Same inputs, same
 version, same rules → exactly the same answer.
 
-**The tests.** A 62-test suite runs before every release. It pins Koushik's exact
+**The tests.** An automated test suite (100+ tests) runs before every release. It pins Koushik's exact
 reference numbers (351/10, 42.7%, ₹1.16 cr, 83 transfers…) *and* the business laws that
 must never break: a donor never dips below its buffer, a healthy row never gets an order,
 totals always reconcile, nothing is ever recommended from a quarantined row, a stated

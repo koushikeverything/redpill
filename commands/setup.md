@@ -1,5 +1,5 @@
 ---
-description: One-time Red Pill setup — profile, tracked fields, business rules (all skippable)
+description: Red Pill — one-time setup — profile, tracked fields, business rules (all skippable)
 ---
 
 Set up (or revisit) the Red Pill profile for this project. Ask with bounded questions —
@@ -14,7 +14,19 @@ Every question is skippable; defaults apply. Ask, in order:
    transfers between named locations · no fresh orders for clearance items. Plus free text.
 5. Weekly purchase budget, if any (free text, skippable).
 
-Write answers to `.redpill/config.json` (and rules to `.redpill/policies.json`). Show the
-saved profile back in one compact block. Do not invent defaults for anything the user skipped —
+Write answers to `.redpill/config.json` using exactly these keys so the engine can read
+them: `retail_type` (text), `currency` (symbol, e.g. "₹" or "$"), `tracked_fields` (list),
+`budget` (a plain number, from question 5 — omit if skipped).
+
+Write rules to `.redpill/policies.json` using exactly the keys the engine enforces:
+- "never drain a named flagship store" → `"protected_stores": ["Store name", ...]`
+- "no transfers between named locations" → `"no_transfer_lanes": [["From", "To"], ...]`
+  (one direction per pair; add both directions if the ban is two-way)
+- "no fresh orders for clearance items" → `"no_reorder_skus": ["SKU", ...]`
+- Any free-text rule that does not fit those three → `"notes": ["rule text", ...]`, and
+  tell the user clearly: notes are recorded but the engine does NOT enforce them.
+Store and SKU names must match the stock file's spelling (case does not matter).
+
+Show the saved profile back in one compact block. Do not invent defaults for anything the user skipped —
 absence means "engine defaults + ask later if it matters". Never write anything the user
 didn't confirm.

@@ -99,7 +99,12 @@ def parse_jsonl(path):
             raw = raw.strip()
             if not raw:
                 continue
-            obj = json.loads(raw)
+            try:
+                obj = json.loads(raw)
+            except ValueError:
+                raise SystemExit(f"line {n} of '{os.path.basename(path)}' is not valid JSON "
+                                 f"— this must be a Shopify bulk-operation .jsonl export; "
+                                 f"download it again and retry.")
             t = obj.get("__typename")
             if t not in groups:
                 raise SystemExit(f"line {n}: unknown __typename {t!r} — "
@@ -198,7 +203,7 @@ def run_replay(args):
         w.writerows(rows)
 
     prov_path = os.path.join(args.out_dir, "adapter-provenance.json")
-    with open(prov_path, "w", encoding="utf-8") as f:
+    with open(prov_path, "w", encoding="utf-8", newline="\n") as f:
         json.dump(PROVENANCE, f, indent=2, sort_keys=True)
         f.write("\n")
 
@@ -214,7 +219,7 @@ def run_replay(args):
                    "shopify_mis.csv": sha256_file(csv_path)},
     }
     man_path = os.path.join(args.out_dir, "pull-manifest.json")
-    with open(man_path, "w", encoding="utf-8") as f:
+    with open(man_path, "w", encoding="utf-8", newline="\n") as f:
         json.dump(manifest, f, indent=2, sort_keys=True)
         f.write("\n")
 
@@ -229,9 +234,10 @@ def run_live(args):
     # Live pull (S3 validation): submit bulkOperationRunQuery, poll, download
     # the JSONL, then reuse the exact replay path. Deliberately minimal here —
     # tests never touch the network; a real dev store exercises this in S3.
-    sys.exit("live mode lands with S3 validation — pull the bulk JSONL from a "
-             "dev store and use --from-jsonl for now (replay and live share "
-             "the same normalizer by design, G39)")
+    sys.exit("Pulling directly from a live store is not available in this version, and "
+             "no token is read. Export the bulk-operation JSONL from Shopify yourself, "
+             "then run: shopify_snapshot.py --from-jsonl <file> --pulled-at <ISO time> "
+             "--out-dir <dir>")
 
 
 def main():
@@ -245,6 +251,11 @@ def main():
     p.add_argument("--shop", help="my-store.myshopify.com (live mode)")
     p.add_argument("--token-file", help="file containing an Admin API token (live mode)")
     args = p.parse_args()
+    for stream in (sys.stdout, sys.stderr):      # non-UTF-8 consoles must not crash
+        try:
+            stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
 
     if args.from_jsonl:
         if not args.pulled_at:

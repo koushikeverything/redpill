@@ -14,7 +14,7 @@
   <a href="https://github.com/koushikeverything/redpill/actions/workflows/build-skill.yml"><img src="https://github.com/koushikeverything/redpill/actions/workflows/build-skill.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/plugin-2.2.0-C96442" alt="Plugin 2.2.0">
   <img src="https://img.shields.io/badge/engine-2.5.0-C96442" alt="Engine 2.5.0">
-  <img src="https://img.shields.io/badge/tests-126%20passing-3E7B4F" alt="126 tests passing">
+  <img src="https://img.shields.io/badge/tests-128%20passing-3E7B4F" alt="128 tests passing">
   <img src="https://img.shields.io/badge/python-3.8%2B%20stdlib%20only-1F1E1D" alt="Python 3.8+, stdlib only">
   <img src="https://img.shields.io/badge/advisory--only-no%20telemetry-3670B2" alt="Advisory only, no telemetry">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-6E6A63" alt="MIT license"></a>

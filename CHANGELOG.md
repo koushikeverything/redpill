@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- `/redpill:setup` no longer says the engine reads `retail_type` and `tracked_fields`;
+  they are labelled context only (they change no number). Two tests now tie the
+  instructions to the engine: every profile key setup calls engine-read must be read by
+  the engine, and every `--flag` the instructions name must exist. Suite 126 → 128.
+- `docs/solutions/` and `CONCEPTS.md` added (first solution note:
+  instruction-only promises).
+
 ## 2.2.0 — 2026-11-28 · robustness release
 
 Engine **2.4.2 → 2.5.0**. No formula, threshold, or status-ladder change: the snapshot

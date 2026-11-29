@@ -634,6 +634,47 @@ class TestRouting(unittest.TestCase):
         self.assertEqual(jload(os.path.join(rd, "report.json"))["kpis"]["rows"], 1)
 
 
+class TestNoInstructionOnlyPromises(unittest.TestCase):
+    """docs/solutions/design/2026-11-29-instruction-only-promises.md — a setting a
+    command saves must either be read by code or be declared as context only."""
+
+    def _setup_keys(self, section):
+        import re
+        with open(os.path.join(REPO, "commands", "setup.md"), encoding="utf-8") as f:
+            body = f.read()
+        start = body.index(section)
+        end = body.index("\n- ", start + len(section) + 1) if section.startswith("- Read") \
+            else body.index("\n\n", start)
+        return set(re.findall(r"`([a-z_]+)`", body[start:end]))
+
+    def test_every_profile_key_setup_calls_engine_read_is_read_by_the_engine(self):
+        with open(ENGINE, encoding="utf-8") as f:
+            src = f.read()
+        claimed = self._setup_keys("- Read by the engine:")
+        self.assertTrue(claimed, "setup.md must list the keys the engine reads")
+        for key in claimed:
+            self.assertIn(f'"{key}"', src, f"setup.md says the engine reads '{key}'")
+        context = self._setup_keys("- Context only:")
+        self.assertTrue(context)
+        for key in context:
+            self.assertNotIn(f'.get("{key}"', src,
+                             f"'{key}' is now read by the engine — move it out of "
+                             f"'Context only' in commands/setup.md")
+
+    def test_every_flag_the_instructions_use_exists_in_the_engine(self):
+        import re
+        with open(ENGINE, encoding="utf-8") as f:
+            defined = set(re.findall(r'add_argument\("(--[a-z-]+)"', f.read()))
+        for rel in (("skills", "redpill-inventory", "SKILL.md"), ("commands", "run.md"),
+                    ("commands", "template.md")):
+            with open(os.path.join(REPO, *rel), encoding="utf-8") as f:
+                text = f.read()
+            for flag in set(re.findall(r"(?<![\w-])(--[a-z][a-z-]+)", text)):
+                if flag in ("--run-dir",) or flag in defined:
+                    continue
+                self.fail(f"{'/'.join(rel)} uses {flag}, which the engine does not define")
+
+
 class TestCockpit(Case):
     def test_script_breaking_text_cannot_escape_the_data_block(self):
         path = self.write("x.csv", HEAD +

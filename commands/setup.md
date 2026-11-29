@@ -14,9 +14,12 @@ Every question is skippable; defaults apply. Ask, in order:
    transfers between named locations · no fresh orders for clearance items. Plus free text.
 5. Weekly purchase budget, if any (free text, skippable).
 
-Write answers to `.redpill/config.json` using exactly these keys so the engine can read
-them: `retail_type` (text), `currency` (symbol, e.g. "₹" or "$"), `tracked_fields` (list),
-`budget` (a plain number, from question 5 — omit if skipped).
+Write answers to `.redpill/config.json` using exactly these keys:
+- Read by the engine: `currency` (symbol, e.g. "₹" or "$") and `budget` (a plain number,
+  from question 5 — omit if skipped).
+- Context only: `retail_type` (text) and `tracked_fields` (list). These are saved and
+  echoed in the report so the conversation can use them, but they do not change any
+  number. Say so if the user asks what they do.
 
 Write rules to `.redpill/policies.json` using exactly the keys the engine enforces:
 - "never drain a named flagship store" → `"protected_stores": ["Store name", ...]`
